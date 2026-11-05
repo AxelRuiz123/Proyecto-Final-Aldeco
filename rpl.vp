@@ -1,0 +1,133 @@
+// =====================================================================
+// MODELO PRINCIPAL - Modo seguro de RPL (RFC 6550) en Verifpal 1.6
+// =====================================================================
+//
+// Objetivo: modelar la capa criptografica de los mensajes de control de
+// RPL y mostrar una vulnerabilidad frente a un adversario formalmente
+// definido.
+//
+// QUE SE MODELA
+// Modo preinstalado, KIM 0/2: una clave de grupo k que comparten todos
+// los nodos de la red (seccion 10.2 del RFC). Nivel ENC-MAC, es decir
+// cifrado mas MAC en una sola operacion CCM, que es lo que representa
+// AEAD_ENC / AEAD_DEC.
+// Intercambio completo de los dos mensajes que forman el DODAG:
+//   Padre -> Nodo : DIO (anuncia el grafo: rank, version, DODAGID)
+//   Nodo  -> Padre: DAO (anuncia destinos hacia arriba)
+//
+// COMO SE TRADUJO CADA ELEMENTO
+//   k                 clave de grupo preinstalada
+//   h_dio, h_dao      codigo ICMPv6 + KIM + LVL de la seccion de
+//                     seguridad, fusionados en una constante publica por
+//                     tipo de mensaje (son valores fijos y publicos)
+//   src_padre, src_nodo  identificador logico del originador, 8 octetos
+//                     de la figura 31. Publico: es una direccion
+//   ctr_dio, ctr_dao  contador de 4 bytes. Va como constante PUBLICA
+//                     porque la seccion 10.6 obliga a que sea "an
+//                     increment of the last counter transmitted to the
+//                     particular destination address", o sea predecible.
+//                     Modelarlo con generates le regalaria al protocolo
+//                     una frescura que no tiene.
+//   n_dio, n_dao      nonce de CCM, figura 31 de la seccion 10.9.1:
+//                     origen (8 B) || contador (4 B) || KIM|Resvd|LVL
+//                     (1 B). No viaja por el canal: cada extremo lo
+//                     reconstruye, y por eso el Nodo lo recalcula con
+//                     otro nombre. Al estar hecho solo de constantes
+//                     publicas, el atacante tambien puede construirlo,
+//                     que es exactamente la situacion real.
+//   HASH(h, ctr)      dato asociado: liga el cifrado a la seccion de
+//                     seguridad, como exige la seccion 6.1 (el MAC cubre
+//                     el mensaje completo, incluida esa seccion)
+//   AEAD_DEC(...)?    verificar y descartar si el MAC no cuadra. El signo
+//                     de interrogacion marca la operacion como verificada,
+//                     y sin el la consulta authentication? no significa
+//                     nada
+//
+// ADVERSARIO
+// Dolev-Yao activo (attacker[active]): controla el canal, puede
+// interceptar, modificar, reenviar e inyectar mensajes, y no rompe
+// primitivas criptograficas (criptografia perfecta).
+// Encima de eso, un nodo legitimo de la red esta comprometido y filtra la
+// clave de grupo. Es el escenario realista en una red de nodos
+// fisicamente accesibles: basta uno.
+//
+// RESULTADO (resultado_rpl.txt)
+// Fallan las cuatro consultas. El atacante lee el DIO y el DAO, y forja
+// mensajes que el receptor acepta en su descifrado verificado creyendo
+// que vienen del otro extremo.
+//
+// LECTURA
+// Con clave de grupo, confidencialidad, integridad y autenticacion de
+// origen dependen del MISMO secreto: no son tres fallas independientes,
+// son una sola. Y la causa es que una clave compartida por toda la red
+// demuestra PERTENENCIA al grupo, no IDENTIDAD.
+//
+// VERSION
+// Verifpal 1.6, que es la que corre el Workbench de verifpal.com. En esa
+// version AEAD_ENC y AEAD_DEC llevan el nonce como segundo argumento, el
+// analisis explora dos sesiones concurrentes por participante y la
+// consulta authentication? es inyectiva, asi que detecta repeticiones.
+// Los modelos de anexos/ representan el nonce con el contador a secas:
+// el origen y KIM|LVL son constantes para un emisor y un tipo de mensaje
+// dados, de modo que el contador es lo unico que lo hace variar.
+//
+// ALCANCE Y CONTRASTES
+// Verifpal admite una sola configuracion de atacante por archivo, asi que
+// cada escenario alternativo es necesariamente otro archivo. Los 27
+// modelos que sostienen el resto del analisis estan en anexos/modelos/,
+// con sus salidas en anexos/resultados/. Los dos imprescindibles para
+// interpretar este:
+//   m1a_grupo_externo.vp  mismo modelo sin la filtracion: la
+//                         confidencialidad aguanta, pero la autenticacion
+//                         cae por repeticion. Es el resultado nuevo de
+//                         1.6 y no necesita ninguna clave filtrada.
+//   m2_firma_insider.vp   mismo insider pero con firma por nodo (KIM 3):
+//                         la falsificacion desaparece, porque tener k no
+//                         permite firmar. La consulta falla igual, por
+//                         repeticion. El mecanismo criptografico no es el
+//                         problema; el modelo de claves si, y el formato
+//                         del mensaje tambien.
+// El analisis completo esta en README.md.
+// =====================================================================
+
+attacker[active]
+
+// Nodo legitimo comprometido: filtra la clave de grupo.
+principal Vecino[
+	knows private k
+	leaks k
+]
+
+// --- DIO: el padre anuncia el DODAG ---
+principal Padre[
+	knows private k
+	knows public h_dio, h_dao, ctr_dio, ctr_dao, src_padre, src_nodo
+	generates dio_body
+	n_dio = CONCAT(src_padre, ctr_dio, h_dio)
+	e_dio = AEAD_ENC(k, n_dio, dio_body, HASH(h_dio, ctr_dio))
+]
+Padre -> Nodo: e_dio
+
+// --- DAO: el nodo anuncia destinos hacia arriba ---
+principal Nodo[
+	knows private k
+	knows public h_dio, h_dao, ctr_dio, ctr_dao, src_padre, src_nodo
+	n_dio_r = CONCAT(src_padre, ctr_dio, h_dio)
+	dio_n = AEAD_DEC(k, n_dio_r, e_dio, HASH(h_dio, ctr_dio))?
+	generates dao_body
+	n_dao = CONCAT(src_nodo, ctr_dao, h_dao)
+	e_dao = AEAD_ENC(k, n_dao, dao_body, HASH(h_dao, ctr_dao))
+]
+Nodo -> Padre: e_dao
+
+principal Padre[
+	n_dao_r = CONCAT(src_nodo, ctr_dao, h_dao)
+	dao_p = AEAD_DEC(k, n_dao_r, e_dao, HASH(h_dao, ctr_dao))?
+]
+
+queries[
+	confidentiality? dio_body
+	confidentiality? dao_body
+	authentication? Padre -> Nodo: e_dio
+	authentication? Nodo -> Padre: e_dao
+]
