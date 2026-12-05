@@ -1,5 +1,6 @@
-% SUSTITUTO LOCAL de mjest.cls, solo para previsualizar y medir extension.
-% NO es la clase oficial de MJEST (esa se obtiene al abrir la plantilla en Overleaf).
+% Clase propia del articulo, basada en el formato de la plantilla MJEST.
+% NO es la clase oficial de MJEST: se modifico el encabezado (sin revista,
+% volumen, DOI ni ISSN; una sola fecha). Subirla junto con el .tex.
 \NeedsTeXFormat{LaTeX2e}
 \ProvidesClass{mjest}[2026/12/04 shim]
 \DeclareOption{review}{}
@@ -36,13 +37,12 @@
 \newsavebox\mj@absbox
 \renewenvironment{abstract}{\begin{lrbox}{\mj@absbox}\begin{minipage}{\dimexpr\textwidth-4mm}\small\setlength\parindent{0pt}}{\end{minipage}\end{lrbox}\global\setbox\mj@absbox\box\mj@absbox}
 \renewcommand\maketitle{\twocolumn[{%
-  {\color{mjblue}\rule{\textwidth}{6mm}}\par\vspace{-5mm}
-  {\color{white}\sffamily\footnotesize\hspace{2mm}MJEST\hfill\mj@type\hspace{2mm}}\par\vspace{1mm}
-  {\sffamily\scriptsize Vol.~\mj@vol, No.~\mj@iss\ (\mj@year), \mj@pages\quad DOI: \mj@doi\hfill ISSN: \mj@issn}\par\vspace{4mm}
+  {\color{mjblue}\rule{\textwidth}{6mm}}\par\vspace{1mm}
+  \vspace{3mm}
   {\sffamily\bfseries\LARGE\raggedright\@title\par}\vspace{3mm}
   {\large\mj@authors\par}\vspace{1.5mm}
   {\footnotesize\mj@affs\textsuperscript{*}Autor de correspondencia: \mj@corr\par}\vspace{1mm}
-  {\scriptsize Received: \mj@rec\quad Revised: \mj@rev\quad Accepted: \mj@acc\quad Published: \mj@pub\par}\vspace{2mm}
+  {\scriptsize Date: \mj@pub\par}\vspace{2mm}
   \colorbox{gray!10}{\usebox\mj@absbox}\par\vspace{1mm}
   {\small\textbf{Keywords:} \mj@kw\par}\vspace{1mm}
   {\color{mjblue}\rule{\textwidth}{0.4pt}}\vspace{4mm}}]

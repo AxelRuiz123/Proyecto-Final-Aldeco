@@ -1,4 +1,4 @@
-# El repositorio solo versiona el articulo y los dos modelos de Verifpal.
+# El repositorio solo versiona el articulo y los modelos de Verifpal.
 /*
 !/.gitignore
 !/articulo/
@@ -12,4 +12,7 @@ articulo/*
 
 modelos/*
 !modelos/rpl.vp
-!modelos/rpl_propuesta.vp
+!modelos/propuesta_dis.vp
+!modelos/propuesta_dio_a.vp
+!modelos/propuesta_dio_b.vp
+!modelos/propuesta_dao.vp
