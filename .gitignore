@@ -1,0 +1,15 @@
+# El repositorio solo versiona el articulo y los dos modelos de Verifpal.
+/*
+!/.gitignore
+!/articulo/
+!/modelos/
+
+articulo/*
+!articulo/articulo_rpl.tex
+!articulo/references.bib
+!articulo/mjest.cls
+!articulo/articulo_rpl.pdf
+
+modelos/*
+!modelos/rpl.vp
+!modelos/rpl_propuesta.vp

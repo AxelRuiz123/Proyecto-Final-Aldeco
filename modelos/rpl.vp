@@ -1,0 +1,274 @@
+// =====================================================================
+// MODELO UNIFICADO: configuracion del plano de control de RPL + EDHOC
+// metodo 3 (suite 0, X25519) como mecanismo de clave de router.
+// Verifpal 1.6.4
+// =====================================================================
+//
+// Junta en un solo modelo rpl_config_ccreq.vp, m3e_edhoc.vp,
+// m3f_edhoc_forward_secrecy.vp y m3g_edhoc_kci.vp. Los tres adversarios
+// de EDHOC se separan por fases, no por archivos:
+//
+//   phase[0]  atacante activo + Vecino comprometido que filtra la clave
+//             de grupo k. Siete intercambios de control (nueve
+//             transmisiones, con el DIO que responde al DIS inicial)
+//             y EDHOC Nodo-Raiz (la Raiz actua como
+//             autoridad) que entrega k_router.
+//   phase[1]  se filtra la clave estatica del Nodo (sk_n). El Nodo y la
+//             Raiz repiten EDHOC y la Raiz entrega k_router2: prueba KCI
+//             (la Raiz no debe poder ser suplantada ante el Nodo).
+//   phase[2]  se filtra tambien la clave estatica de la Raiz (sk_a):
+//             k_router, entregada en phase[0], prueba forward secrecy
+//             frente a la filtracion posterior de las DOS claves.
+//
+// Supuestos: k, k_pn, k_nr, sk_p preinstaladas; pk_p, pk_n, pk_a por un
+// canal autenticado previo. Contador y direcciones publicos, sin estado
+// anti-replay. DAOSequence distinto en cada sesion y conocido por el
+// atacante. DH simbolico (PUBKEY/DH_KEX), no modela la curva.
+//
+// Se corre con 2 sesiones; para P1 solo cuentan las fallas de origen
+// (forgery), no las aceptaciones duplicadas. Resultados en
+// anexos/resultados/rpl_unificado.txt.
+// =====================================================================
+
+attacker[active]
+
+principal Vecino[
+	knows private k
+	leaks k
+]
+
+principal Raiz[
+	knows private k, k_nr, sk_a
+	knows public h_dao, h_ack, ctr_dao, ctr_ack, src_nodo, src_raiz, id_a
+	pk_a = PUBKEY(sk_a)
+]
+
+principal Padre[
+	knows private k, k_pn, sk_p
+	knows public h_disi, h_diom, h_disu, h_dio, ctr_disi, ctr_diom, ctr_disu, ctr_dio
+	knows public h_dior, ctr_dior
+	knows public src_padre, src_nodo, sol_info
+	pk_p = PUBKEY(sk_p)
+]
+Padre -> Nodo: [pk_p]
+
+principal Nodo[
+	knows private k, k_pn, k_nr, sk_n
+	knows public h_disi, h_diom, h_disu, h_dio, ctr_disi, ctr_diom, ctr_disu, ctr_dio
+	knows public h_dior, ctr_dior
+	knows public src_padre, src_nodo, sol_info, id_n
+	pk_n = PUBKEY(sk_n)
+]
+Nodo -> Raiz: [pk_n]
+Raiz -> Nodo: [pk_a]
+
+// --- 1. DIS inicial: KIM 0, clave de grupo (sec. 10.2) ---
+principal Nodo[
+	e_disi = AEAD_ENC(k, CONCAT(src_nodo, ctr_disi, h_disi), sol_info, HASH(h_disi, ctr_disi))
+]
+Nodo -> Padre: e_disi
+
+// --- 1b. DIO que responde al DIS inicial: el DIS multicast reinicia el
+// Trickle timer (sec. 8.3) y el DIO siguiente MUST repetir su
+// configuracion de seguridad (sec. 10.2, regla 2): KIM 0, LVL 1, k ---
+principal Padre[
+	disi_p = AEAD_DEC(k, CONCAT(src_nodo, ctr_disi, h_disi), e_disi, HASH(h_disi, ctr_disi))?
+	generates dior_body
+	e_dior = AEAD_ENC(k, CONCAT(src_padre, ctr_dior, h_dior), dior_body, HASH(h_dior, ctr_dior))
+]
+Padre -> Nodo: e_dior
+
+principal Nodo[
+	dior_n = AEAD_DEC(k, CONCAT(src_padre, ctr_dior, h_dior), e_dior, HASH(h_dior, ctr_dior))?
+]
+
+// --- 2. DIO multicast siguiente: KIM 3, LVL 0 ---
+principal Padre[
+	generates diom_body
+	sig_diom = SIGN(sk_p, HASH(h_diom, ctr_diom, diom_body))
+]
+Padre -> Nodo: diom_body, sig_diom
+
+// --- 3. DIS de sondeo: KIM 1, k_pn ---
+principal Nodo[
+	_ = SIGNVERIF(pk_p, HASH(h_diom, ctr_diom, diom_body), sig_diom)?
+	e_disu = AEAD_ENC(k_pn, CONCAT(src_nodo, ctr_disu, h_disu), sol_info, HASH(h_disu, ctr_disu))
+]
+Nodo -> Padre: e_disu
+
+// --- 4. DIO unicast: KIM 1, k_pn ---
+principal Padre[
+	disu_p = AEAD_DEC(k_pn, CONCAT(src_nodo, ctr_disu, h_disu), e_disu, HASH(h_disu, ctr_disu))?
+	generates dio_body
+	e_dio = AEAD_ENC(k_pn, CONCAT(src_padre, ctr_dio, h_dio), dio_body, HASH(h_dio, ctr_dio))
+]
+Padre -> Nodo: e_dio
+
+// --- 5. DAO Non-Storing: KIM 1, k_nr ---
+principal Nodo[
+	dio_n = AEAD_DEC(k_pn, CONCAT(src_padre, ctr_dio, h_dio), e_dio, HASH(h_dio, ctr_dio))?
+	knows public h_dao, h_ack, ctr_dao, ctr_ack, src_raiz, addr_padre
+	generates dao_body
+	// DAOSequence (sec. 6.4): distinto en cada DAO, pero predecible, por
+	// eso se filtra: el atacante lo conoce sin poder elegirlo.
+	generates seq_dao
+	leaks seq_dao
+	e_dao = AEAD_ENC(k_nr, CONCAT(src_nodo, ctr_dao, h_dao), CONCAT(dao_body, addr_padre, seq_dao), HASH(h_dao, ctr_dao))
+]
+Nodo -> Raiz: e_dao
+
+// --- 6. DAO-ACK: KIM 1, k_nr ---
+principal Raiz[
+	dao_r = AEAD_DEC(k_nr, CONCAT(src_nodo, ctr_dao, h_dao), e_dao, HASH(h_dao, ctr_dao))?
+	tgt_r, padre_r, seq_r = SPLIT(dao_r)?
+	e_ack = AEAD_ENC(k_nr, CONCAT(src_raiz, ctr_ack, h_ack), seq_r, HASH(h_ack, ctr_ack))
+]
+Raiz -> Nodo: e_ack
+
+// --- 7. Consistency Check: KIM 1, k_pn ---
+principal Nodo[
+	ack_n = AEAD_DEC(k_nr, CONCAT(src_raiz, ctr_ack, h_ack), e_ack, HASH(h_ack, ctr_ack))?
+	_ = ASSERT(ack_n, seq_dao)?
+	knows public h_ccreq, h_ccresp, ctr_ccreq, ctr_ccresp
+	generates cc_n
+	e_ccreq = AEAD_ENC(k_pn, CONCAT(src_nodo, ctr_ccreq, h_ccreq), cc_n, HASH(h_ccreq, ctr_ccreq))
+]
+Nodo -> Padre: e_ccreq
+
+principal Padre[
+	knows public h_ccreq, h_ccresp, ctr_ccreq, ctr_ccresp, ctr_dao
+	cc_p = AEAD_DEC(k_pn, CONCAT(src_nodo, ctr_ccreq, h_ccreq), e_ccreq, HASH(h_ccreq, ctr_ccreq))?
+	e_ccresp = AEAD_ENC(k_pn, CONCAT(src_padre, ctr_ccresp, h_ccresp), CONCAT(cc_p, ctr_dao), HASH(h_ccresp, ctr_ccresp))
+]
+Padre -> Nodo: e_ccresp
+
+// --- 8. EDHOC metodo 3, Nodo (initiator) - Raiz (responder) ---
+principal Nodo[
+	resp = AEAD_DEC(k_pn, CONCAT(src_padre, ctr_ccresp, h_ccresp), e_ccresp, HASH(h_ccresp, ctr_ccresp))?
+	cc_back, ctr_dest = SPLIT(resp)?
+	_ = ASSERT(cc_n, cc_back)?
+	generates x
+	gx = PUBKEY(x)
+]
+Nodo -> Raiz: gx
+
+principal Raiz[
+	generates y, k_router, n_kr
+	gy = PUBKEY(y)
+	g_xy_a = DH_KEX(gx, y)
+	g_rx_a = DH_KEX(gx, sk_a)
+	prk3_a = HASH(g_xy_a, g_rx_a)
+	th2_a = HASH(gx, gy)
+	mac2 = HASH(prk3_a, th2_a, pk_a, id_a)
+]
+Raiz -> Nodo: gy, mac2
+
+principal Nodo[
+	g_xy_n = DH_KEX(gy, x)
+	g_rx_n = DH_KEX(pk_a, x)
+	prk3_n = HASH(g_xy_n, g_rx_n)
+	th2_n = HASH(gx, gy)
+	_ = ASSERT(HASH(prk3_n, th2_n, pk_a, id_a), mac2)?
+	g_iy_n = DH_KEX(gy, sk_n)
+	prk4_n = HASH(prk3_n, g_iy_n)
+	mac3 = HASH(prk4_n, th2_n, mac2, pk_n, id_n)
+]
+Nodo -> Raiz: mac3
+
+principal Raiz[
+	g_iy_a = DH_KEX(pk_n, y)
+	prk4_a = HASH(prk3_a, g_iy_a)
+	_ = ASSERT(HASH(prk4_a, th2_a, mac2, pk_n, id_n), mac3)?
+	e_kr = AEAD_ENC(prk4_a, n_kr, k_router, th2_a)
+]
+Raiz -> Nodo: n_kr, e_kr
+
+principal Nodo[
+	kr_n = AEAD_DEC(prk4_n, n_kr, e_kr, th2_n)?
+]
+
+// =====================================================================
+// phase[1]: credencial del Nodo robada; nuevo EDHOC (KCI)
+// =====================================================================
+phase[1]
+
+principal Nodo[
+	leaks sk_n
+	generates x2
+	gx2 = PUBKEY(x2)
+]
+Nodo -> Raiz: gx2
+
+principal Raiz[
+	generates y2, k_router2, n_kr2
+	gy2 = PUBKEY(y2)
+	g_xy_a2 = DH_KEX(gx2, y2)
+	g_rx_a2 = DH_KEX(gx2, sk_a)
+	prk3_a2 = HASH(g_xy_a2, g_rx_a2)
+	th2_a2 = HASH(gx2, gy2)
+	mac2b = HASH(prk3_a2, th2_a2, pk_a, id_a)
+]
+Raiz -> Nodo: gy2, mac2b
+
+principal Nodo[
+	g_xy_n2 = DH_KEX(gy2, x2)
+	g_rx_n2 = DH_KEX(pk_a, x2)
+	prk3_n2 = HASH(g_xy_n2, g_rx_n2)
+	th2_n2 = HASH(gx2, gy2)
+	_ = ASSERT(HASH(prk3_n2, th2_n2, pk_a, id_a), mac2b)?
+	g_iy_n2 = DH_KEX(gy2, sk_n)
+	prk4_n2 = HASH(prk3_n2, g_iy_n2)
+	mac3b = HASH(prk4_n2, th2_n2, mac2b, pk_n, id_n)
+]
+Nodo -> Raiz: mac3b
+
+principal Raiz[
+	g_iy_a2 = DH_KEX(pk_n, y2)
+	prk4_a2 = HASH(prk3_a2, g_iy_a2)
+	_ = ASSERT(HASH(prk4_a2, th2_a2, mac2b, pk_n, id_n), mac3b)?
+	e_kr2 = AEAD_ENC(prk4_a2, n_kr2, k_router2, th2_a2)
+]
+Raiz -> Nodo: n_kr2, e_kr2
+
+principal Nodo[
+	kr_n2 = AEAD_DEC(prk4_n2, n_kr2, e_kr2, th2_n2)?
+]
+
+// =====================================================================
+// phase[2]: filtracion posterior de la clave estatica de la Raiz
+// =====================================================================
+phase[2]
+
+principal Raiz[
+	leaks sk_a
+]
+
+queries[
+	// P2: confidencialidad de los campos protegidos
+	confidentiality? dio_body
+	confidentiality? dao_body
+	confidentiality? cc_n
+	// P1 (1 sesion) y P3 (4 sesiones): ocho transmisiones de control
+	authentication? Nodo -> Padre: e_disi
+	authentication? Padre -> Nodo: e_dior
+	authentication? Padre -> Nodo: sig_diom
+	authentication? Nodo -> Padre: e_disu
+	authentication? Padre -> Nodo: e_dio
+	authentication? Nodo -> Raiz: e_dao
+	// El Nodo solo da por confirmado el DAO si el ACK devuelve su
+	// DAOSequence (ASSERT); la consulta cuenta los ACK aceptados por el
+	// Nodo que sigue adelante y envia la solicitud del CC.
+	authentication? Raiz -> Nodo: e_ack[
+		precondition[Nodo -> Padre: e_ccreq]
+	]
+	authentication? Nodo -> Padre: e_ccreq
+	authentication? Padre -> Nodo: e_ccresp
+	// P4: clave de router (secreto, autenticacion mutua, forward secrecy)
+	confidentiality? k_router
+	authentication? Raiz -> Nodo: mac2
+	authentication? Nodo -> Raiz: mac3
+	authentication? Raiz -> Nodo: e_kr
+	// P4: KCI con la credencial del Nodo robada
+	authentication? Raiz -> Nodo: e_kr2
+	confidentiality? k_router2
+]
